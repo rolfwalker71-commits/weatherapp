@@ -4,21 +4,25 @@ import { fetchMeteoalarm } from './alerts.js';
 import { fetchAvalanche } from './avalanche.js';
 import {
 	deleteApnsDevice,
+	deleteFcmDevice,
 	deleteLiveActivityToken,
 	deleteSubscription,
 	getApnsDevice,
+	getFcmDevice,
 	getPreferences,
 	getSubscription,
 	listApnsDevices,
+	listFcmDevices,
 	listSubscriptions,
 	openDb,
 	replaceLiveActivityStartTokens,
 	upsertApnsDevice,
+	upsertFcmDevice,
 	upsertLiveActivityToken,
 	upsertPreferences,
 	upsertSubscription
 } from './db.js';
-import { canTriggerManualSend, getApns, noticePayload, sendPush } from './send.js';
+import { canTriggerManualSend, getApns, getFcm, noticePayload, sendPush } from './send.js';
 import { testNotice } from './weather.js';
 import { ensureWebPushConfigured } from './vapid.js';
 import { startPushWorker, weatherForClient } from './worker.js';
@@ -31,6 +35,7 @@ const db = openDb();
 const vapid = ensureWebPushConfigured(db);
 const sendingEnabled = process.env.PUSH_SEND_ENABLED !== 'false' && Boolean(vapid);
 const apns = getApns();
+const fcm = getFcm();
 
 const app = express();
 app.disable('x-powered-by');
@@ -53,6 +58,8 @@ app.get('/v1/status', (_req, res) => {
 		apnsTransport: apns?.transport ?? null,
 		// ActivityKit pushes need the real APNs transport (the simulator path cannot deliver them).
 		liveActivities: apns?.transport === 'apns',
+		// Android app: whether this server has a Firebase service account (FCM).
+		hasFcm: Boolean(fcm),
 		message: sendingEnabled
 			? 'Versand eingeschaltet — der Worker prüft Kategorien periodisch.'
 			: 'Versand aus. Subscriptions und Prefs werden gespeichert.'
@@ -266,6 +273,90 @@ app.post('/v1/apns-devices/test', async (req, res) => {
 	res.json({ ok: true });
 });
 
+/** Native Android app: FCM registration token for a client, optionally with prefs and place. */
+const isFcmToken = (token) => /^[A-Za-z0-9_:\-]{20,4096}$/.test(token);
+
+app.post('/v1/fcm-devices', (req, res) => {
+	const token = String(req.body?.token || '');
+	const clientId = String(req.body?.clientId || '').slice(0, 80);
+	if (!isFcmToken(token) || !clientId) {
+		return res.status(400).json({ error: 'Ungültiges Geräte-Token' });
+	}
+	upsertFcmDevice(db, {
+		token,
+		client_id: clientId,
+		app_id: String(req.body?.appId || '').slice(0, 120) || null
+	});
+	if (req.body?.preferences || req.body?.place) {
+		savePrefs(clientId, req.body.preferences || {}, req.body.place);
+	}
+	res.json({ ok: true, hasFcm: Boolean(fcm) });
+});
+
+app.delete('/v1/fcm-devices', (req, res) => {
+	const token = String(req.body?.token || '');
+	const clientId = String(req.body?.clientId || '');
+	if (!token) return res.status(400).json({ error: 'token fehlt' });
+	deleteFcmDevice(db, token, clientId || undefined);
+	res.json({ ok: true });
+});
+
+/** Whether the server knows this Android phone and how the last delivery went («Gerät prüfen» in the app). */
+app.post('/v1/fcm-devices/status', (req, res) => {
+	const token = String(req.body?.token || '');
+	const clientId = String(req.body?.clientId || '');
+	if (!token) return res.status(400).json({ error: 'token fehlt' });
+	const row = getFcmDevice(db, token);
+	if (!row || (clientId && row.client_id !== clientId)) return res.json({ registered: false });
+	const prefs = getPreferences(db, row.client_id);
+	res.json({
+		registered: true,
+		lastSuccessAt: row.last_success_at ? `${row.last_success_at.replace(' ', 'T')}Z` : null,
+		lastError: row.failures ? row.last_error : null,
+		lastErrorAt: row.failures && row.last_error_at ? `${row.last_error_at.replace(' ', 'T')}Z` : null,
+		failures: row.failures || 0,
+		placeName: prefs?.place_name || null
+	});
+});
+
+/** «Testmitteilung» for the Android phone: only to the caller's own device, at most every 30 s. */
+app.post('/v1/fcm-devices/test', async (req, res) => {
+	const token = String(req.body?.token || '');
+	const clientId = String(req.body?.clientId || '');
+	const row = token ? getFcmDevice(db, token) : null;
+	if (!row || row.client_id !== clientId) {
+		return res.status(404).json({ error: 'Dieses Gerät ist nicht angemeldet' });
+	}
+	if (!sendingEnabled) return res.status(403).json({ error: 'Versand ist auf dem Server ausgeschaltet' });
+	const last = lastTestAt.get(token) || 0;
+	if (Date.now() - last < 30_000) {
+		return res.status(429).json({ error: 'Bitte kurz warten', hint: 'Höchstens eine Testmitteilung pro 30 Sekunden.' });
+	}
+	lastTestAt.set(token, Date.now());
+
+	const prefs = getPreferences(db, clientId);
+	let notice = {
+		category: 'test',
+		title: '✅ Mitteilungen aktiv',
+		body: 'Dieses Gerät empfängt Wetter-Meldungen.\nOrt wählen, dann kommen Regen, Warnungen & Co. mit Details.',
+		url: '/#einstellungen',
+		ttl: 600
+	};
+	if (Number.isFinite(prefs?.latitude) && Number.isFinite(prefs?.longitude)) {
+		try {
+			const { weather } = await weatherForClient(prefs);
+			notice = testNotice(weather, prefs);
+		} catch {
+			/* plain sample */
+		}
+	}
+	const result = await sendPush(db, row, noticePayload(notice));
+	if (!result.ok) {
+		return res.status(502).json({ error: `Push-Dienst lehnt ab: ${result.reason || result.status}` });
+	}
+	res.json({ ok: true });
+});
+
 const LIVE_KINDS = new Set(['rain', 'warning']);
 
 function livePlace(place) {
@@ -406,7 +497,7 @@ app.post('/v1/send', async (req, res) => {
 	const title = String(req.body?.title || 'Wetter');
 	const body = String(req.body?.body || 'Neue Wetterinfo');
 	const url = String(req.body?.url || '/');
-	const results = await broadcast([...listSubscriptions(db), ...listApnsDevices(db)], { title, body, url });
+	const results = await broadcast([...listSubscriptions(db), ...listApnsDevices(db), ...listFcmDevices(db)], { title, body, url });
 	res.json({ sent: results.filter((item) => item.ok).length, results });
 });
 
@@ -419,7 +510,7 @@ app.post('/v1/send-test', async (req, res) => {
 		});
 	}
 	const clientId = req.body?.clientId ? String(req.body.clientId).slice(0, 80) : '';
-	const rows = [...listSubscriptions(db), ...listApnsDevices(db)].filter(
+	const rows = [...listSubscriptions(db), ...listApnsDevices(db), ...listFcmDevices(db)].filter(
 		(row) => !clientId || row.client_id === clientId
 	);
 	if (!rows.length) {
@@ -460,6 +551,7 @@ app.listen(PORT, HOST, () => {
 		console.warn('Web-Push nicht bereit — VAPID-Schlüssel fehlen.');
 	}
 	console.log(`weather push api on ${HOST}:${PORT} (send=${sendingEnabled ? 'on' : 'off'})`);
+	console.log(fcm ? `Android-Push aktiv (FCM, Projekt ${fcm.projectId}).` : 'Android-Push aus — FCM_SERVICE_ACCOUNT fehlt oder ist ungültig.');
 	console.log(apns ? `iOS-Push aktiv (${apns.transport}, ${apns.bundleId}).` : 'iOS-Push aus — APNS_KEY_ID/APNS_TEAM_ID/APNS_KEY fehlen.');
 	startPushWorker(db, {
 		enabled: sendingEnabled,

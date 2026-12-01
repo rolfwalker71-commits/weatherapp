@@ -2,6 +2,7 @@ import { fetchMeteoalarm } from './alerts.js';
 import {
 	getForecastSnapshot,
 	listApnsRecipients,
+	listFcmRecipients,
 	listRecipients,
 	pruneForecastSnapshots,
 	pruneSendLog,
@@ -49,13 +50,13 @@ async function weatherFor(lat, lon, hints = {}) {
 }
 
 /**
- * One entry per client: preferences plus every device it can be reached on (browsers, iPhones).
+ * One entry per client: preferences plus every device it can be reached on (browsers, iPhones, Android).
  * Rules, snapshots and cooldowns are per client, so a user with web and iOS gets each notice
  * on both and the forecast-change diff is not consumed by the first device.
  */
 function recipientsByClient(db) {
 	const groups = new Map();
-	for (const row of [...listRecipients(db), ...listApnsRecipients(db)]) {
+	for (const row of [...listRecipients(db), ...listApnsRecipients(db), ...listFcmRecipients(db)]) {
 		const group = groups.get(row.client_id);
 		if (group) group.channels.push(row);
 		else groups.set(row.client_id, { row, channels: [row] });

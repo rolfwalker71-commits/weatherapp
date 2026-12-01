@@ -199,6 +199,72 @@ export function listApnsRecipients(db) {
 	).all();
 }
 
+// --- Android devices (Firebase Cloud Messaging) ---------------------------------------------------
+
+export function upsertFcmDevice(db, payload) {
+	db.prepare(
+		`
+		INSERT INTO fcm_devices (token, client_id, app_id, updated_at)
+		VALUES (@token, @client_id, @app_id, datetime('now'))
+		ON CONFLICT(token) DO UPDATE SET
+			client_id = excluded.client_id,
+			app_id = excluded.app_id,
+			updated_at = datetime('now')
+	`
+	).run(payload);
+}
+
+export function deleteFcmDevice(db, token, clientId) {
+	if (clientId) {
+		return db.prepare('DELETE FROM fcm_devices WHERE token = ? AND client_id = ?').run(token, clientId);
+	}
+	return db.prepare('DELETE FROM fcm_devices WHERE token = ?').run(token);
+}
+
+export function getFcmDevice(db, token) {
+	return db.prepare(`SELECT *, 'fcm' AS kind FROM fcm_devices WHERE token = ?`).get(token);
+}
+
+export function listFcmDevices(db) {
+	return db.prepare(`SELECT *, 'fcm' AS kind FROM fcm_devices`).all();
+}
+
+/** Outcome of the last Android delivery, shown as «Gerät prüfen» in the app. */
+export function recordFcmDelivery(db, token, { ok, error }) {
+	if (ok) {
+		db.prepare(
+			`UPDATE fcm_devices SET last_success_at = datetime('now'), failures = 0 WHERE token = ?`
+		).run(token);
+		return;
+	}
+	db.prepare(
+		`UPDATE fcm_devices
+		SET last_error = ?, last_error_at = datetime('now'), failures = failures + 1
+		WHERE token = ?`
+	).run(String(error || 'Zustellung fehlgeschlagen').slice(0, 240), token);
+}
+
+/** Same shape as listRecipients, for Android devices; `kind` routes delivery in sendPush. */
+export function listFcmRecipients(db) {
+	return db.prepare(
+		`
+		SELECT
+			'fcm' AS kind, d.token, d.client_id,
+			COALESCE(p.rain_soon, 0) AS rain_soon,
+			COALESCE(p.warnings, 0) AS warnings,
+			COALESCE(p.frost, 0) AS frost,
+			COALESCE(p.uv, 0) AS uv,
+			COALESCE(p.air, 0) AS air,
+			COALESCE(p.daily_brief, 0) AS daily_brief,
+			COALESCE(p.forecast_change, 0) AS forecast_change,
+			COALESCE(p.pollen, 0) AS pollen,
+			p.latitude, p.longitude, p.place_name, p.timezone
+		FROM fcm_devices d
+		LEFT JOIN notification_preferences p ON p.client_id = d.client_id
+	`
+	).all();
+}
+
 export function getForecastSnapshot(db, clientId, locationKey) {
 	const row = db
 		.prepare(

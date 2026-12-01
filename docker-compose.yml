@@ -19,9 +19,12 @@ services:
       APNS_TEAM_ID: ${APNS_TEAM_ID:-}
       APNS_KEY_FILE: ${APNS_KEY_FILE:-/run/apns/AuthKey.p8}
       APNS_BUNDLE_ID: ${APNS_BUNDLE_ID:-ch.rolfwalker.wetter}
+      # Android push (FCM). Fehlt die Datei, ist Android-Push aus. Dienstkonto-JSON als ./fcm/service-account.json neben diese Datei legen.
+      FCM_SERVICE_ACCOUNT: ${FCM_SERVICE_ACCOUNT:-/run/fcm/service-account.json}
     volumes:
       - weather-data:/data
       - ./apns:/run/apns:ro
+      - ./fcm:/run/fcm:ro
     restart: unless-stopped
 
 volumes:

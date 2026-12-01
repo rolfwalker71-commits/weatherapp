@@ -1,11 +1,14 @@
 import webpush from 'web-push';
 import { alertOptions, alertPayload, apnsConfig, isDeadToken, sendApns } from './apns.js';
+import { fcmConfig, isDeadFcmToken, sendFcm } from './fcm.js';
 import {
 	deleteApnsDevice,
+	deleteFcmDevice,
 	deleteLiveActivityTokenValue,
 	deleteSubscription,
 	recordApnsDelivery,
 	recordDelivery,
+	recordFcmDelivery,
 	setApnsEnvironment,
 	setLiveActivityEnvironment
 } from './db.js';
@@ -23,6 +26,36 @@ export function getApns() {
 		}
 	}
 	return apns;
+}
+
+let fcm;
+
+/** FCM settings from FCM_SERVICE_ACCOUNT; null when the server has no Firebase service account (no Android push). */
+export function getFcm() {
+	if (fcm === undefined) {
+		try {
+			fcm = fcmConfig();
+		} catch (error) {
+			console.warn('FCM-Dienstkonto ungültig:', error.message);
+			fcm = null;
+		}
+	}
+	return fcm;
+}
+
+/** Android: data message with the whole notice payload; the app draws the notification itself. */
+async function sendFcmAlert(db, row, payload) {
+	const config = getFcm();
+	if (!config) return { token: row.token, ok: false, status: 0, reason: 'FCM nicht konfiguriert' };
+	const result = await sendFcm(config, row.token, payload);
+	const reason = result.ok ? '' : [result.status || '', result.reason].filter(Boolean).join(' ');
+	if (!result.ok && isDeadFcmToken(result)) {
+		deleteFcmDevice(db, row.token);
+	} else {
+		recordFcmDelivery(db, row.token, result.ok ? { ok: true } : { ok: false, error: reason });
+	}
+	if (!result.ok) console.warn('fcm push failed', reason, result.message || '');
+	return { token: row.token, ok: result.ok, status: result.status, reason: result.ok ? '' : result.reason };
 }
 
 async function sendApnsAlert(db, row, payload) {
@@ -95,9 +128,10 @@ function describePushError(error) {
 	return status ? `${status} ${reason}` : reason;
 }
 
-/** Delivers one notification to one channel: a web subscription or (kind 'apns') an iPhone. */
+/** Delivers one notification to one channel: a web subscription, (kind 'apns') an iPhone or (kind 'fcm') an Android phone. */
 export async function sendPush(db, row, payload) {
 	if (row.kind === 'apns') return sendApnsAlert(db, row, payload);
+	if (row.kind === 'fcm') return sendFcmAlert(db, row, payload);
 	const { ios: _ios, ...webPayload } = payload;
 	try {
 		await webpush.sendNotification(
