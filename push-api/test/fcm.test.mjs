@@ -99,13 +99,13 @@ test('message is data only with priority, ttl and collapse key from the notice',
 	assert.deepEqual(payload, JSON.parse(JSON.stringify(rain)));
 	assert.equal(payload.ios.wx.noun, 'Regen');
 
-	assert.equal(fcmMessage('tok', brief).message.android.priority, 'NORMAL');
+	assert.equal(fcmMessage('tok', brief).message.android.priority, 'HIGH');
 	// FCM data messages are limited to 4 KB.
 	for (const notice of notices) {
 		assert.ok(Buffer.byteLength(JSON.stringify(fcmMessage('tok', noticePayload(notice)).message.data)) < 4000, notice.category);
 	}
 	// Manual sends from /v1/send have no category or ttl.
-	assert.deepEqual(fcmMessage('tok', { title: 'T', body: 'B', url: '/' }).message.android, { priority: 'NORMAL', ttl: '3600s' });
+	assert.deepEqual(fcmMessage('tok', { title: 'T', body: 'B', url: '/' }).message.android, { priority: 'HIGH', ttl: '3600s' });
 });
 
 test('sendFcm posts to the project endpoint with the bearer token', async () => {

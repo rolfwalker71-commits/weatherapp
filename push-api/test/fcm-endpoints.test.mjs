@@ -147,7 +147,7 @@ test('test push goes to FCM as a data message and is recorded', async () => {
 	assert.equal(authorization, 'Bearer test-access');
 	assert.equal(body.message.token, token);
 	assert.equal(body.message.notification, undefined);
-	assert.deepEqual(body.message.android, { priority: 'NORMAL', ttl: '600s', collapse_key: 'test' });
+	assert.deepEqual(body.message.android, { priority: 'HIGH', ttl: '600s', collapse_key: 'test' });
 	const payload = JSON.parse(body.message.data.payload);
 	assert.equal(payload.title, '✅ Mitteilungen aktiv');
 	assert.equal(payload.url, '/#einstellungen');

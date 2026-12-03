@@ -88,7 +88,9 @@ export async function accessToken(config, fetchImpl = fetch, now = Date.now()) {
  */
 export function fcmMessage(token, payload) {
 	const android = {
-		priority: payload.urgency === 'high' ? 'HIGH' : 'NORMAL',
+		// Every message ends in a visible notification. NORMAL waits for a Doze maintenance window, so a brief or
+		// pollen notice could expire before the phone ever got it.
+		priority: 'HIGH',
 		ttl: `${Math.max(0, Math.round(Number.isFinite(payload.ttl) ? payload.ttl : 3600))}s`
 	};
 	if (payload.category) android.collapse_key = String(payload.category);
